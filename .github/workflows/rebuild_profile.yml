@@ -1,0 +1,154 @@
+name: Rebuild Profile
+
+on:
+  schedule:
+    - cron: "30 7 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rebuild-profile
+  cancel-in-progress: false
+
+env:
+  STATE_BRANCH: automation-state
+
+jobs:
+  rebuild-profile:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Restore automation state
+        env:
+          STATE_WORKTREE: ${{ runner.temp }}/automation-state-worktree
+        run: |
+          set -euo pipefail
+          rm -rf "$STATE_WORKTREE"
+
+          if git ls-remote --exit-code --heads origin "$STATE_BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$STATE_BRANCH"
+            git worktree add -B "$STATE_BRANCH" "$STATE_WORKTREE" "origin/$STATE_BRANCH"
+          else
+            git worktree add --detach "$STATE_WORKTREE"
+            cd "$STATE_WORKTREE"
+            git switch --orphan "$STATE_BRANCH"
+            git rm -rf . >/dev/null 2>&1 || true
+            mkdir -p state
+            printf "# Automation State\n" > README.md
+            printf "This branch stores generated state for scheduled runs.\n" >> README.md
+            touch state/.gitkeep
+            git add README.md
+            git add -f state/.gitkeep
+            git commit -m "Initialize automation state branch"
+            git push origin "$STATE_BRANCH"
+            cd "$GITHUB_WORKSPACE"
+            git worktree remove "$STATE_WORKTREE" --force
+            git fetch origin "$STATE_BRANCH"
+            git worktree add -B "$STATE_BRANCH" "$STATE_WORKTREE" "origin/$STATE_BRANCH"
+          fi
+
+          mkdir -p state
+          rsync -a --delete "$STATE_WORKTREE/state/" state/
+
+      - name: Create runtime config
+        env:
+          INSPIRE_URL: ${{ secrets.INSPIRE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROFILE_MODEL: ${{ vars.PROFILE_MODEL }}
+          PROFILE_RECENT_PAPERS_N: ${{ vars.PROFILE_RECENT_PAPERS_N }}
+          PROFILE_PAPER_HTML_MAX_CHARS: ${{ vars.PROFILE_PAPER_HTML_MAX_CHARS }}
+          PROFILE_FOCUS_TERMS_COUNT: ${{ vars.PROFILE_FOCUS_TERMS_COUNT }}
+          GEMINI_TIMEOUT_SECONDS: ${{ vars.GEMINI_TIMEOUT_SECONDS }}
+          GEMINI_MAX_RETRIES: ${{ vars.GEMINI_MAX_RETRIES }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+
+          def int_env(name: str, default: int) -> int:
+              value = os.getenv(name, "").strip()
+              return int(value) if value else default
+
+          def float_env(name: str, default: float) -> float:
+              value = os.getenv(name, "").strip()
+              return float(value) if value else default
+
+          config = {
+              "inspire_url": os.getenv("INSPIRE_URL", "").strip(),
+              "gemini_api_key": os.getenv("GEMINI_API_KEY", "").strip(),
+              "models": {
+                  "profile": os.getenv("PROFILE_MODEL", "").strip() or "gemini-2.5-pro",
+              },
+              "profile": {
+                  "recent_papers_n": int_env("PROFILE_RECENT_PAPERS_N", 20),
+                  "paper_html_max_chars": int_env("PROFILE_PAPER_HTML_MAX_CHARS", 18000),
+                  "focus_terms_count": int_env("PROFILE_FOCUS_TERMS_COUNT", 20),
+              },
+              "rag": {
+                  "chunk_chars": 1800,
+                  "chunk_overlap_chars": 250,
+                  "top_k": 4,
+              },
+              "recommend": {
+                  "days_back": 1,
+                  "max_candidates": 2000,
+                  "top_n": 0,
+                  "min_score": 0.08,
+                  "min_profile_score": 0.09,
+                  "html_rerank_top_n": 15,
+                  "category_limit": 5,
+              },
+              "gemini": {
+                  "timeout_seconds": float_env("GEMINI_TIMEOUT_SECONDS", 30.0),
+                  "max_retries": int_env("GEMINI_MAX_RETRIES", 4),
+              },
+              "debug": {
+                  "save_intermediate": False,
+              },
+              "paths": {
+                  "state_dir": "state",
+              },
+          }
+
+          with open("config.json", "w", encoding="utf-8") as handle:
+              json.dump(config, handle, indent=2)
+              handle.write("\n")
+          PY
+
+      - name: Rebuild profile
+        run: python3 main.py --config config.json --verbose
+
+      - name: Persist automation state
+        if: success()
+        env:
+          STATE_WORKTREE: ${{ runner.temp }}/automation-state-worktree
+        run: |
+          set -euo pipefail
+          mkdir -p "$STATE_WORKTREE/state"
+          rsync -a --delete state/ "$STATE_WORKTREE/state/"
+          touch "$STATE_WORKTREE/state/.gitkeep"
+          cd "$STATE_WORKTREE"
+          git add -f state README.md
+          if [ -n "$(git status --porcelain)" ]; then
+            git commit -m "Refresh profile state ($(date -u +%Y-%m-%d))"
+            git push origin "$STATE_BRANCH"
+          else
+            echo "No state changes to commit."
+          fi

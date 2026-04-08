@@ -605,7 +605,10 @@ class TodayPaperRecommender:
             ).fetch_today_candidates(categories),
         )
         if not candidates:
-            return None
+            payload = self._build_payload(candidates=[], ranked=[])
+            output_path = self._write_outputs(payload)
+            self.profiler.print_summary()
+            return output_path
 
         retriever = RagRetriever(
             rag_index=rag_index,
@@ -618,12 +621,25 @@ class TodayPaperRecommender:
             lambda: self._rank_candidates(candidates, retriever),
         )
 
-        payload = {
+        payload = self._build_payload(candidates=candidates, ranked=ranked)
+        output_path = self._write_outputs(payload)
+        self.profiler.print_summary()
+        return output_path
+
+    def _build_payload(
+        self,
+        *,
+        candidates: list[CandidatePaper],
+        ranked: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return {
             "generated_at_utc": _now_utc_iso(),
             "candidate_count": len(candidates),
             "returned_count": len(ranked),
             "recommendations": ranked,
         }
+
+    def _write_outputs(self, payload: dict[str, Any]) -> Path:
         output_path = self.profiler.run(
             "write recommendations json",
             lambda: self.index_store.save_recommendations(payload),
@@ -634,7 +650,6 @@ class TodayPaperRecommender:
                 self._build_recommendation_summary(payload)
             ),
         )
-        self.profiler.print_summary()
         return output_path
 
     def _rank_candidates(self, candidates: list[CandidatePaper], retriever: RagRetriever) -> list[dict[str, Any]]:
@@ -683,9 +698,20 @@ class TodayPaperRecommender:
 
     def _build_recommendation_summary(self, payload: dict[str, Any]) -> str:
         recommendations = payload.get("recommendations", [])
+        candidate_count = int(payload.get("candidate_count", 0))
+        returned_count = int(payload.get("returned_count", 0))
+        generated_at = str(payload.get("generated_at_utc", "")).strip()
         lines = ["# Ranked Recommendations", ""]
+        if generated_at:
+            lines.append(f"Generated at: {generated_at}")
+        lines.append(f"Candidates scanned: {candidate_count}")
+        lines.append(f"Recommendations returned: {returned_count}")
+        lines.append("")
         if not isinstance(recommendations, list) or not recommendations:
-            lines.append("No papers passed the current relevance thresholds.")
+            if candidate_count <= 0:
+                lines.append("No candidate papers were found in the current time window.")
+            else:
+                lines.append("No papers passed the current relevance thresholds.")
             lines.append("")
             return "\n".join(lines)
 

@@ -47,6 +47,7 @@ python3 main.py --config config.json --verbose
 python3 main.py --config config.json --debug
 python3 main.py --config config.json --recommend-today --verbose
 python3 main.py --config config.json --recommend-today --rebuild-rag --verbose
+python3 email_delivery.py --dry-run
 ```
 
 ## [Outputs]
@@ -92,7 +93,55 @@ Important sections:
 - `[profile]`: profile-building depth and HTML limits
 - `[rag]`: chunking and retrieval settings
 - `[recommend]`: paper search and ranking settings
+- `[automation]`: documented defaults for the state branch and email subject prefix used by GitHub Actions
 - `[paths]`: output directory locations
+
+## [GitHub Automation]
+
+Two workflows are included for deployment:
+
+- `.github/workflows/daily_recommendations.yml`: restores persisted state, bootstraps `profile.json` if needed, rebuilds recommendations daily, emails the summary, and writes updated `state/` back to the `automation-state` branch
+- `.github/workflows/rebuild_profile.yml`: refreshes `state/profile.json` on a slower cadence and persists the updated state branch
+
+Required GitHub `Secrets`:
+
+- `INSPIRE_URL`
+- `GEMINI_API_KEY`
+- `RESEND_API_KEY`
+- `EMAIL_FROM`
+- `EMAIL_TO`
+
+Optional GitHub `Variables`:
+
+- `PROFILE_MODEL`
+- `EMAIL_SUBJECT_PREFIX`
+- `PROFILE_RECENT_PAPERS_N`
+- `PROFILE_PAPER_HTML_MAX_CHARS`
+- `PROFILE_FOCUS_TERMS_COUNT`
+- `RAG_CHUNK_CHARS`
+- `RAG_CHUNK_OVERLAP_CHARS`
+- `RAG_TOP_K`
+- `RECOMMEND_DAYS_BACK`
+- `RECOMMEND_MAX_CANDIDATES`
+- `RECOMMEND_TOP_N`
+- `RECOMMEND_MIN_SCORE`
+- `RECOMMEND_MIN_PROFILE_SCORE`
+- `RECOMMEND_HTML_RERANK_TOP_N`
+- `RECOMMEND_CATEGORY_LIMIT`
+- `GEMINI_TIMEOUT_SECONDS`
+- `GEMINI_MAX_RETRIES`
+
+The workflows keep persistent outputs in a dedicated branch named `automation-state`. That branch stores the gitignored `state/` directory so scheduled runs can reuse `profile.json`, `rag_index.json`, and the latest recommendation outputs across ephemeral GitHub Actions runners.
+
+Recommended rollout:
+
+1. Push the `dev` branch changes and open a PR when you are happy with them.
+2. Add the required GitHub secrets and any optional variables.
+3. Run `Rebuild Profile` once manually to seed `state/profile.json`.
+4. Run `Daily Recommendations` manually once to verify the email arrives.
+5. Leave the schedule enabled for daily operation.
+
+If no papers pass the thresholds, the workflow still succeeds and sends a short email stating that nothing relevant passed the filters that day.
 
 ## [Implementation Notes]
 
@@ -100,6 +149,7 @@ Important sections:
 - The recommender uses both profile signals and a local RAG index over your own papers.
 - Profile phrases such as focus terms, systems/topics, and methods/formalisms are explicitly weighted in ranking.
 - Candidate HTML is used for second-stage reranking of the strongest shortlist.
+- `email_delivery.py` sends the generated summary through the Resend email API with both plain-text and HTML bodies.
 
 ## [Project Entry Points]
 

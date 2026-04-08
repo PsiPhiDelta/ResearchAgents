@@ -30,6 +30,10 @@
   "debug": {
     "save_intermediate": false
   },
+  "automation": {
+    "state_branch": "automation-state",
+    "email_subject_prefix": "[ResearchAgents]"
+  },
   "paths": {
     "state_dir": "state"
   }
